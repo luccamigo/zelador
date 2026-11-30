@@ -1,0 +1,117 @@
+# Capataz: core + UI atrás do socket-proxy e do Caddy (HTTPS com CA interna).
+#   cp deploy/.env.example deploy/.env   # ajuste IP e porta
+#   docker compose -f deploy/compose.yaml up -d --build
+# No primeiro start, o código de configuração aparece em: docker logs capataz-core-1
+name: capataz
+
+services:
+  socket-proxy:
+    image: tecnativa/docker-socket-proxy:v0.5.0
+    environment:
+      CONTAINERS: 1
+      IMAGES: 1
+      NETWORKS: 1
+      VOLUMES: 1
+      INFO: 1
+      EVENTS: 1
+      EXEC: 1        # terminal web
+      POST: 1        # start/stop/restart, exec, compose up, tag, remove
+      DISTRIBUTION: 1 # compose pull consulta o registry por aqui (só leitura)
+      BUILD: 1       # Fase 3: build pela API (builder clássico, sem container privilegiado)
+      SESSION: 0
+      GRPC: 0
+      SWARM: 0
+      SECRETS: 0
+      PLUGINS: 0
+      SYSTEM: 1     # só GET /system/df (tamanho de imagens, volumes e cache de build); não há escrita em /system
+      AUTH: 0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    labels:
+      capataz.protected: "true"
+    networks: [internal]
+    restart: unless-stopped
+
+  core:
+    build: ..
+    image: capataz:dev
+    environment:
+      DOCKER_HOST: tcp://socket-proxy:2375
+      # Rótulo=caminho; cada caminho só precisa estar no disco a medir (use pastas vazias, ver .env.example).
+      CAPATAZ_DISKS: ${CAPATAZ_DISKS:-Sistema=/data}
+      # Raiz dos stacks (repo git com os composes). Montada no MESMO caminho: o compose resolve
+      # caminhos relativos aqui dentro e o Docker do host precisa receber os caminhos reais.
+      CAPATAZ_STACKS_DIR: "${CAPATAZ_STACKS_DIR:?defina CAPATAZ_STACKS_DIR no deploy/.env, por exemplo /srv/docker}"
+      # Fase 3: portas de apps com bind "tailscale" ficam só neste IP.
+      CAPATAZ_TAILSCALE_IP: ${CAPATAZ_TAILSCALE_IP:-}
+      # Fase 4: raízes do explorador ("Rótulo=/caminho:rw|admin|ro", separadas por vírgula).
+      CAPATAZ_FILE_ROOTS: ${CAPATAZ_FILE_ROOTS:-}
+      # Endereço do painel, para links (confirmações pedidas pelo agente, alertas).
+      CAPATAZ_PUBLIC_URL: ${CAPATAZ_PUBLIC_URL:-}
+      # Fase 6: CA raiz deste servidor, publicada pelo Caddy só na rede interna (pareamento, ADR-021).
+      CAPATAZ_TLS_CA_URL: http://caddy:8081/capataz-ca.pem
+      # Fase 7: Telegram só de saída. O token fica num arquivo dentro de /data (fora do .env e do git).
+      CAPATAZ_TELEGRAM_BOT_TOKEN_FILE: ${CAPATAZ_TELEGRAM_BOT_TOKEN_FILE:-}
+      CAPATAZ_TELEGRAM_CHAT_IDS: ${CAPATAZ_TELEGRAM_CHAT_IDS:-}
+      # Situação do backup: os ganchos do Backrest gravam ok/error/warning nesta pasta (montada abaixo).
+      CAPATAZ_BACKUP_STATUS_DIR: ${CAPATAZ_BACKUP_STATUS_DIR:-}
+      # Cópia do repo de stacks num repositório privado (ex.: git@github.com:voce/stacks.git).
+      CAPATAZ_STACKS_REMOTE: ${CAPATAZ_STACKS_REMOTE:-}
+      # Cópia dos dados antes de atualizar (pasta no host, dentro de CAPATAZ_DATA_ROOT, mesmo caminho).
+      CAPATAZ_SNAPSHOT_DIR: ${CAPATAZ_SNAPSHOT_DIR:-}
+      # Atualização automática: hora local e fuso (depois do backup das 03:00).
+      CAPATAZ_TIMEZONE: ${CAPATAZ_TIMEZONE:-America/Sao_Paulo}
+      CAPATAZ_AUTO_UPDATE_HOUR: ${CAPATAZ_AUTO_UPDATE_HOUR:-4}
+      # Endereços HTTPS dos apps: o core escreve o arquivo que o Caddy importa e o recarrega.
+      CAPATAZ_CADDY_APPS_DIR: /caddy-apps
+      # Raiz "Servidor (/)" no explorador, só para Admin, pelo auxiliar (o core continua sem root).
+      CAPATAZ_HOST_ROOT: ${CAPATAZ_HOST_ROOT:-true}
+      CAPATAZ_APPS_DOMAIN: ${CAPATAZ_APPS_DOMAIN:-}
+    volumes:
+      - capataz-data:/data
+      - caddy-apps:/caddy-apps
+      - /proc:/host/proc:ro
+      - ${CAPATAZ_STACKS_DIR}:${CAPATAZ_STACKS_DIR}
+      # Pasta de dados do explorador (ex.: /srv/storage), no mesmo caminho.
+      - "${CAPATAZ_DATA_ROOT:?defina CAPATAZ_DATA_ROOT no deploy/.env, por exemplo /srv/storage}:${CAPATAZ_DATA_ROOT}"
+      # Pasta-base de um projeto que mora fora da raiz (ex.: /opt/homeassistant-stack), só leitura.
+      - ${CAPATAZ_EXTRA_PROJECT_DIR:-/proc}:${CAPATAZ_EXTRA_PROJECT_DIR:-/host/extra-project}:ro
+      # Sem segundo disco, o padrão reaproveita o /proc (já montado), em vez de criar pasta no host.
+      - ${CAPATAZ_DISK2_PATH:-/proc}:/host/disks/2:ro
+      # Pasta onde os ganchos do Backrest gravam a situação (sem ela, reaproveita o /proc).
+      - ${CAPATAZ_BACKUP_STATUS_HOST_DIR:-/proc}:/host/backup-status:ro
+    labels:
+      capataz.protected: "true"
+    networks: [internal, web]
+    depends_on: [socket-proxy]
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2.11.9-alpine
+    environment:
+      CAPATAZ_HOST: ${CAPATAZ_HOST:-127.0.0.1}
+    ports:
+      # Padrão: só esta máquina. No servidor: o IP do Tailscale. Nunca port forward no roteador,
+      # e nunca 3000/8080 enquanto o Cloudflare Tunnel antigo existir.
+      - "${CAPATAZ_BIND:-127.0.0.1}:${CAPATAZ_HTTPS_PORT:-9443}:443"
+      # Endereços HTTPS dos apps (https://<app>.<domínio>, sem porta). Mesmo IP do painel.
+      - "${CAPATAZ_BIND:-127.0.0.1}:${CAPATAZ_APPS_HTTPS_PORT:-443}:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-apps:/etc/caddy/apps:ro
+    labels:
+      capataz.protected: "true"
+    networks: [web]
+    depends_on: [core]
+    restart: unless-stopped
+
+networks:
+  internal:
+    internal: true
+  web: {}
+
+volumes:
+  capataz-data: {}
+  caddy-data: {}
+  caddy-apps: {}

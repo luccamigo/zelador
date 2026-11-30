@@ -1,0 +1,32 @@
+{
+	# CA interna do Caddy. Para o navegador confiar, instale a raiz:
+	#   docker compose -f deploy/compose.yaml cp caddy:/data/caddy/pki/authorities/local/root.crt ./capataz-root.crt
+	local_certs
+	# Navegadores não mandam SNI quando você acessa por IP; sem isto o handshake TLS falha (achado 13).
+	default_sni {$CAPATAZ_HOST:127.0.0.1}
+}
+
+localhost, capataz.lan, {$CAPATAZ_HOST:127.0.0.1} {
+	tls internal
+	# Certificado PÚBLICO da CA raiz, para outro painel parear com este servidor (ADR-021).
+	# O rewrite fixo garante que só o root.crt sai daqui (a chave nunca).
+	handle /.well-known/capataz-ca.pem {
+		rewrite * /root.crt
+		root * /data/caddy/pki/authorities/local
+		file_server
+	}
+	handle {
+		reverse_proxy core:8080
+	}
+}
+
+# Só na rede interna do compose (porta não publicada): o core lê a CA raiz deste servidor
+# para amarrar o código de pareamento a ela.
+http://:8081 {
+	rewrite * /root.crt
+	root * /data/caddy/pki/authorities/local
+	file_server
+}
+
+# Endereços HTTPS dos apps (gerado pelo Capataz a partir do painel; ver "Endereços HTTPS").
+import /etc/caddy/apps/*.caddy

@@ -1,0 +1,53 @@
+# Fase B — Backrest (interface web do restic). Fica separado do Capataz de propósito:
+# o backup tem que funcionar mesmo que o Capataz quebre.
+#
+# No servidor, esta pasta fica em /opt/backup:
+#   cp .env.example .env && docker compose up -d
+# Roteiro completo: RUNBOOK.md
+name: backup
+
+services:
+  backrest:
+    image: garethgeorge/backrest:v1.14.1
+    hostname: backrest            # o restic grava o hostname em cada snapshot; fixo evita "host novo" a cada recriação
+    environment:
+      BACKREST_DATA: /data
+      BACKREST_CONFIG: /config/config.json
+      XDG_CACHE_HOME: /cache
+      TMPDIR: /tmp
+      TZ: ${TZ:-America/Sao_Paulo}
+    volumes:
+      # Estado do próprio Backrest. O config.json guarda a senha dos repositórios: a pasta fica com permissão 700.
+      - ./backrest/data:/data
+      - ./backrest/config:/config
+      - ./backrest/cache:/cache
+      - ./backrest/tmp:/tmp
+      - ./backrest/rclone:/root/.config/rclone
+
+      # ---- O que será copiado (somente leitura). Ajuste depois do inventário. ----
+      # Volumes nomeados e anônimos do Docker.
+      - /var/lib/docker/volumes:/sources/docker-volumes:ro
+      # Bind mounts costumam ficar nestas pastas. Apague as linhas de pastas que não existem no servidor.
+      - /opt:/sources/opt:ro
+      - /srv:/sources/srv:ro
+      - /home:/sources/home:ro
+      # Dumps de banco gerados por scripts/db-dump.sh.
+      - ./dumps:/sources/dumps:ro
+
+      # ---- Repositório 1: disco de backup (no host em ${BACKUP_DISK}/restic) ----
+      # create_host_path: false → se o disco não estiver montado, o container NÃO sobe,
+      # em vez de o Docker criar a pasta no disco do sistema e o backup ir parar no lugar errado.
+      - type: bind
+        source: ${BACKUP_DISK:-/mnt/backup}/restic
+        target: /repos/local
+        bind:
+          create_host_path: false
+
+      # ---- Destino dos restores de teste. Nunca restaure por cima do original. ----
+      - ./restore:/restore
+    ports:
+      # Padrão: só a própria máquina. Para abrir na LAN: BACKREST_BIND=<IP do servidor> no .env.
+      - "${BACKREST_BIND:-127.0.0.1}:9898:9898"
+    labels:
+      capataz.protected: "true"
+    restart: unless-stopped

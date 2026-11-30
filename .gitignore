@@ -1,0 +1,24 @@
+node_modules/
+dist/
+data/
+.env
+*.env
+!*.env.example
+.env.*
+!.env.example
+coverage/
+*.log
+.DS_Store
+
+# backup/: estado local do Backrest e dumps nunca vão para o git
+backup/backrest/
+backup/dumps/
+backup/restore/
+backup/dump.env
+
+# server/: relatórios ficam; segredos não
+server/*.env
+deploy/.caddyfile.sha
+**/e2e/.auth/
+**/test-results/
+**/playwright-report/
